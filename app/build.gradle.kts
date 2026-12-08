@@ -35,6 +35,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -61,9 +62,10 @@ dependencies {
     // On-device LLM inference via MediaPipe GenAI
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
 
-    // Folder-scoped file access & audio metadata tagging (MP3, FLAC, M4A, OGG, Opus)
+    // Folder-scoped file access & Android-compatible audio tagger (MP3, M4A, OGG, Opus)
     implementation("androidx.documentfile:documentfile:1.0.1")
-    implementation("com.github.RouHim:jaudiotagger:2.0.42")
+    implementation("com.github.Kaned1as:jaudiotagger:2.3.15")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.2")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
