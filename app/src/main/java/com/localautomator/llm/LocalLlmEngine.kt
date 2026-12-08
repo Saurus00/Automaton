@@ -74,7 +74,7 @@ class LocalLlmEngine(private val context: Context) {
      * Uses the loaded local LLM to extract artist and song title from a messy filename.
      */
     suspend fun extractArtistAndTitle(filename: String): Pair<String?, String>? = withContext(Dispatchers.IO) {
-        val engine = llmEngine ?: return@withContext null
+        val engine = llmInference ?: return@withContext null
         val prompt = """
             Extract the artist and song title from this music filename.
             Reply with ONLY JSON: {"artist":"...","title":"..."}
