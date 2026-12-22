@@ -139,7 +139,6 @@ class MusicTagger(
                         imageUrl = ""
                         isLinked = false
                         pictureType = PictureTypes.DEFAULT_ID
-                        colourDepth = 24
                         if (bounds.outWidth > 0 && bounds.outHeight > 0) {
                             width = bounds.outWidth
                             height = bounds.outHeight
