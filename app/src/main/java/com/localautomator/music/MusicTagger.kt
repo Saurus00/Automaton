@@ -1,6 +1,7 @@
 package com.localautomator.music
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.localautomator.llm.LocalLlmEngine
@@ -10,6 +11,7 @@ import kotlinx.coroutines.withContext
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.images.ArtworkFactory
+import org.jaudiotagger.tag.reference.PictureTypes
 import java.io.File
 
 /**
@@ -68,7 +70,6 @@ class MusicTagger(
     ): Pair<Boolean, Boolean> {
         val ext = fileName.substringAfterLast('.', "mp3").lowercase()
         val tempFile = File.createTempFile("tagger_", ".$ext", context.cacheDir)
-        var coverTempFile: File? = null
         var didNetworkCall = false
 
         return try {
@@ -125,11 +126,23 @@ class MusicTagger(
             if (existingTrack.isEmpty()) meta.trackNumber?.let { tag.setField(FieldKey.TRACK, it) }
 
             if (!hasArtwork && meta.coverArtBytes != null) {
-                coverTempFile = File.createTempFile("cover_", ".jpg", context.cacheDir).apply {
-                    writeBytes(meta.coverArtBytes)
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(meta.coverArtBytes, 0, meta.coverArtBytes.size, bounds)
+                    val artwork = ArtworkFactory.getNew().apply {
+                        binaryData = meta.coverArtBytes
+                        mimeType = "image/jpeg"
+                        description = ""
+                        pictureType = PictureTypes.DEFAULT_ID
+                        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                            width = bounds.outWidth
+                            height = bounds.outHeight
+                        }
+                    }
+                    tag.setField(artwork)
+                } catch (artErr: Throwable) {
+                    onProgress("  Cover art skipped: ${artErr.message ?: artErr::class.simpleName}")
                 }
-                val artwork = ArtworkFactory.createArtworkFromFile(coverTempFile)
-                tag.setField(artwork)
             }
 
             audioFile.commit()
@@ -147,12 +160,11 @@ class MusicTagger(
             val finalTitle = existingTitle.ifEmpty { meta.title }
             onProgress("  Updated [${meta.source}]: $finalArtist - $finalTitle")
             true to true
-        } catch (e: Exception) {
-            onProgress("  Error on $fileName: ${e.message}")
+        } catch (e: Throwable) {
+            onProgress("  Error on $fileName: ${e.message ?: e::class.simpleName}")
             false to didNetworkCall
         } finally {
             tempFile.delete()
-            coverTempFile?.delete()
         }
     }
 }
