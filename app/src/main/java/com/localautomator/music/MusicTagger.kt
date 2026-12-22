@@ -94,9 +94,13 @@ class MusicTagger(
             val existingTrack = tag.getFirst(FieldKey.TRACK).orEmpty().trim()
             val hasArtwork = tag.firstArtwork?.binaryData?.isNotEmpty() == true
 
-            // Skip files that already have complete metadata
-            if (existingTitle.isNotEmpty() && existingArtist.isNotEmpty() && existingAlbum.isNotEmpty() && hasArtwork) {
-                onProgress("  Skipped (already tagged): $existingArtist - $existingTitle")
+            // Skip any song that already has embedded cover art
+            if (hasArtwork) {
+                val label = listOfNotNull(
+                    existingArtist.takeIf { it.isNotEmpty() },
+                    existingTitle.takeIf { it.isNotEmpty() }
+                ).joinToString(" - ").ifEmpty { fileName }
+                onProgress("  Skipped (already has cover): $label")
                 return true to false
             }
 

@@ -34,12 +34,18 @@ object MusicBrainzClient {
             .replace(Regex("""\[[^\]]*]"""), " ")
             .replace(
                 Regex(
-                    """\((official|lyric|lyrics|audio|video|hd|hq|4k|320kbps|128kbps|slowed|reverb|feat\.?|ft\.?)[^)]*\)""",
+                    """\((official|lyric|lyrics|audio|video|hd|hq|4k|320kbps|128kbps|slowed|reverb|sped\s*up|nightcore|visualizer|cover|instrumental|feat\.?|ft\.?|prod\.?)[^)]*\)""",
                     RegexOption.IGNORE_CASE
                 ),
                 " "
             )
-            .replace(Regex("""\b(official\s*(music\s*)?(video|audio)|lyrics?|hd|hq|320\s*kbps|128\s*kbps)\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(
+                Regex(
+                    """\b(official\s*(music\s*)?(video|audio)|lyrics?|hd|hq|320\s*kbps|128\s*kbps|slowed(\s*\+\s*reverb)?|sped\s*up|nightcore|bass\s*boosted|visualizer)\b""",
+                    RegexOption.IGNORE_CASE
+                ),
+                " "
+            )
             .replace(Regex("""^\d{1,3}[\s.\-]+"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()
@@ -62,6 +68,15 @@ object MusicBrainzClient {
         searchItunes(combinedQuery)
             ?: searchDeezer(combinedQuery)
             ?: searchMusicBrainzFuzzy(cleanArtist, cleanTitle)
+            ?: searchAudius(combinedQuery)
+            ?: if (cleanArtist != null && cleanTitle.isNotEmpty()) {
+                // Retry with title only in case the filename's prefix was a channel/uploader name
+                searchItunes(cleanTitle)
+                    ?: searchDeezer(cleanTitle)
+                    ?: searchAudius(cleanTitle)
+            } else {
+                null
+            }
     }
 
     private fun searchItunes(query: String): TrackMetadata? {
@@ -181,6 +196,36 @@ object MusicBrainzClient {
                 trackNumber = trackNum,
                 coverArtBytes = coverBytes,
                 source = "MusicBrainz"
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun searchAudius(query: String): TrackMetadata? {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://discoveryprovider.audius.co/v1/tracks/search?query=$encoded&app_name=Automaton"
+        val jsonText = httpGetText(url) ?: return null
+
+        return try {
+            val root = JSONObject(jsonText)
+            val data = root.optJSONArray("data") ?: return null
+            if (data.length() == 0) return null
+
+            val item = data.getJSONObject(0)
+            val title = item.optString("title").takeIf { it.isNotBlank() } ?: return null
+            val artist = item.optJSONObject("user")?.optString("name")?.takeIf { it.isNotBlank() }
+                ?: "Unknown Artist"
+            val artworkObj = item.optJSONObject("artwork")
+            val artUrl = artworkObj?.optString("480x480")?.takeIf { it.isNotBlank() }
+                ?: artworkObj?.optString("150x150")?.takeIf { it.isNotBlank() }
+
+            val coverBytes = artUrl?.let { httpGetBytes(it) }
+            TrackMetadata(
+                title = title,
+                artist = artist,
+                coverArtBytes = coverBytes,
+                source = "Audius"
             )
         } catch (_: Exception) {
             null
