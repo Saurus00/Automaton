@@ -1,6 +1,7 @@
 package com.localautomator.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
@@ -36,6 +37,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val llmEngine = LocalLlmEngine(application)
     private val executor = ActionExecutor(application)
     private val musicTagger = MusicTagger(application, llmEngine)
+    private val prefs = application.getSharedPreferences("automaton_prefs", Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -44,6 +46,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var runJob: Job? = null
     private var musicJob: Job? = null
+
+    init {
+        restoreSavedMusicFolder()
+    }
+
+    private fun restoreSavedMusicFolder() {
+        val savedUriStr = prefs.getString(KEY_MUSIC_FOLDER_URI, null) ?: return
+        val uri = runCatching { Uri.parse(savedUriStr) }.getOrNull() ?: return
+        val hasPermission = getApplication<Application>().contentResolver.persistedUriPermissions
+            .any { it.uri == uri && it.isReadPermission && it.isWritePermission }
+        if (!hasPermission) return
+
+        val folder = DocumentFile.fromTreeUri(getApplication(), uri)
+        if (folder == null || !folder.exists()) return
+
+        val folderName = folder.name ?: "Selected Folder"
+        val files = musicTagger.listAudioFiles(uri)
+        _uiState.update {
+            it.copy(
+                musicFolderUri = uri,
+                musicFolderName = folderName,
+                musicFileCount = files.size
+            )
+        }
+        appendMusicLog("Restored folder '$folderName' (${files.size} audio files found).")
+    }
 
     fun loadModel(uri: Uri) {
         viewModelScope.launch {
@@ -65,6 +93,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             getApplication<Application>().contentResolver.takePersistableUriPermission(uri, flags)
         }
+        prefs.edit().putString(KEY_MUSIC_FOLDER_URI, uri.toString()).apply()
         val folderName = DocumentFile.fromTreeUri(getApplication(), uri)?.name ?: "Selected Folder"
         val files = musicTagger.listAudioFiles(uri)
         _uiState.update {
@@ -155,5 +184,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         llmEngine.close()
+    }
+
+    companion object {
+        private const val KEY_MUSIC_FOLDER_URI = "music_folder_uri"
     }
 }
