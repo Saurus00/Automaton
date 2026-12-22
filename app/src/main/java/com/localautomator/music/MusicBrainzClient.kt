@@ -188,10 +188,10 @@ object MusicBrainzClient {
     }
 
     private fun httpGetText(urlString: String): String? {
-        return httpGetBytes(urlString)?.toString(Charsets.UTF_8)
+        return httpGetBytes(urlString, acceptJson = true)?.toString(Charsets.UTF_8)
     }
 
-    private fun httpGetBytes(urlString: String): ByteArray? {
+    private fun httpGetBytes(urlString: String, acceptJson: Boolean = false): ByteArray? {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
@@ -200,7 +200,9 @@ object MusicBrainzClient {
                 readTimeout = 10_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "application/json")
+                if (acceptJson) {
+                    setRequestProperty("Accept", "application/json")
+                }
             }
             if (conn.responseCode in 200..299) {
                 conn.inputStream.use { it.readBytes() }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
+import org.jaudiotagger.tag.TagOptionSingleton
 import org.jaudiotagger.tag.images.ArtworkFactory
 import org.jaudiotagger.tag.reference.PictureTypes
 import java.io.File
@@ -82,6 +83,7 @@ class MusicTagger(
                 return false to false
             }
 
+            TagOptionSingleton.getInstance().isAndroid = true
             val audioFile = AudioFileIO.read(tempFile)
             val tag = audioFile.tagOrCreateAndSetDefault
 
@@ -90,7 +92,7 @@ class MusicTagger(
             val existingAlbum = tag.getFirst(FieldKey.ALBUM).orEmpty().trim()
             val existingYear = tag.getFirst(FieldKey.YEAR).orEmpty().trim()
             val existingTrack = tag.getFirst(FieldKey.TRACK).orEmpty().trim()
-            val hasArtwork = tag.firstArtwork != null
+            val hasArtwork = tag.firstArtwork?.binaryData?.isNotEmpty() == true
 
             // Skip files that already have complete metadata
             if (existingTitle.isNotEmpty() && existingArtist.isNotEmpty() && existingAlbum.isNotEmpty() && hasArtwork) {
@@ -125,6 +127,7 @@ class MusicTagger(
             if (existingYear.isEmpty()) meta.year?.let { tag.setField(FieldKey.YEAR, it) }
             if (existingTrack.isEmpty()) meta.trackNumber?.let { tag.setField(FieldKey.TRACK, it) }
 
+            var embeddedCover = false
             if (!hasArtwork && meta.coverArtBytes != null) {
                 try {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -133,16 +136,23 @@ class MusicTagger(
                         binaryData = meta.coverArtBytes
                         mimeType = "image/jpeg"
                         description = ""
+                        imageUrl = ""
+                        isLinked = false
                         pictureType = PictureTypes.DEFAULT_ID
+                        colourDepth = 24
                         if (bounds.outWidth > 0 && bounds.outHeight > 0) {
                             width = bounds.outWidth
                             height = bounds.outHeight
                         }
                     }
+                    tag.deleteArtworkField()
                     tag.setField(artwork)
+                    embeddedCover = true
                 } catch (artErr: Throwable) {
-                    onProgress("  Cover art skipped: ${artErr.message ?: artErr::class.simpleName}")
+                    onProgress("  Cover art error: ${artErr.message ?: artErr::class.simpleName}")
                 }
+            } else if (!hasArtwork) {
+                onProgress("  No cover art available from ${meta.source}")
             }
 
             audioFile.commit()
@@ -158,7 +168,8 @@ class MusicTagger(
 
             val finalArtist = existingArtist.ifEmpty { meta.artist }
             val finalTitle = existingTitle.ifEmpty { meta.title }
-            onProgress("  Updated [${meta.source}]: $finalArtist - $finalTitle")
+            val coverNote = if (embeddedCover) " + cover" else ""
+            onProgress("  Updated [${meta.source}]: $finalArtist - $finalTitle$coverNote")
             true to true
         } catch (e: Throwable) {
             onProgress("  Error on $fileName: ${e.message ?: e::class.simpleName}")
