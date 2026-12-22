@@ -17,7 +17,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -25,12 +27,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.localautomator.tts.TtsModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,14 +42,20 @@ fun MainScreen(
     isAccessibilityConnected: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
     onPickModel: () -> Unit,
-    onRunGoal: (String) -> Unit,
+    onGoalChange: (String) -> Unit,
+    onRunGoal: () -> Unit,
+    onVoiceCommand: () -> Unit,
     onStopAutomation: () -> Unit,
     onPickMusicFolder: () -> Unit,
     onStartMusicTagging: () -> Unit,
-    onStopMusicTagging: () -> Unit
+    onStopMusicTagging: () -> Unit,
+    onToggleVoiceNotifications: (Boolean) -> Unit,
+    onSwitchTtsModel: (TtsModel) -> Unit,
+    onImportTtsOnnx: () -> Unit,
+    onTestTtsVoice: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Device Agent", "Music Tagger")
+    val tabs = listOf("Agent", "Music", "Voice")
 
     Scaffold(
         topBar = {
@@ -68,21 +77,29 @@ fun MainScreen(
                 }
             }
 
-            if (selectedTab == 0) {
-                DeviceAgentTab(
+            when (selectedTab) {
+                0 -> DeviceAgentTab(
                     uiState = uiState,
                     isAccessibilityConnected = isAccessibilityConnected,
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                     onPickModel = onPickModel,
+                    onGoalChange = onGoalChange,
                     onRunGoal = onRunGoal,
+                    onVoiceCommand = onVoiceCommand,
                     onStop = onStopAutomation
                 )
-            } else {
-                MusicTaggerTab(
+                1 -> MusicTaggerTab(
                     uiState = uiState,
                     onPickMusicFolder = onPickMusicFolder,
                     onStartTagging = onStartMusicTagging,
                     onStopTagging = onStopMusicTagging
+                )
+                else -> VoiceTtsTab(
+                    uiState = uiState,
+                    onToggleVoiceNotifications = onToggleVoiceNotifications,
+                    onSwitchTtsModel = onSwitchTtsModel,
+                    onImportTtsOnnx = onImportTtsOnnx,
+                    onTestTtsVoice = onTestTtsVoice
                 )
             }
         }
@@ -95,11 +112,11 @@ private fun DeviceAgentTab(
     isAccessibilityConnected: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
     onPickModel: () -> Unit,
-    onRunGoal: (String) -> Unit,
+    onGoalChange: (String) -> Unit,
+    onRunGoal: () -> Unit,
+    onVoiceCommand: () -> Unit,
     onStop: () -> Unit
 ) {
-    var goalText by remember { mutableStateOf("") }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -128,9 +145,9 @@ private fun DeviceAgentTab(
         )
 
         OutlinedTextField(
-            value = goalText,
-            onValueChange = { goalText = it },
-            label = { Text("Automation goal (e.g. 'open Settings')") },
+            value = uiState.goalInput,
+            onValueChange = onGoalChange,
+            label = { Text("Automation goal (or tap Mic to speak)") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = false,
             maxLines = 3
@@ -141,11 +158,18 @@ private fun DeviceAgentTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = { onRunGoal(goalText) },
-                enabled = !uiState.isRunning && goalText.isNotBlank(),
+                onClick = onRunGoal,
+                enabled = !uiState.isRunning && uiState.goalInput.isNotBlank(),
                 modifier = Modifier.weight(1f)
             ) {
-                Text(if (uiState.isRunning) "Running..." else "Run Automation")
+                Text(if (uiState.isRunning) "Running..." else "Run")
+            }
+
+            OutlinedButton(
+                onClick = onVoiceCommand,
+                enabled = !uiState.isRunning
+            ) {
+                Text("Mic")
             }
 
             if (uiState.isRunning) {
@@ -207,12 +231,118 @@ private fun MusicTaggerTab(
         }
 
         Text(
-            text = "Supports .mp3, .m4a, .ogg, and .opus via iTunes, Deezer & MusicBrainz (skips .flac).",
+            text = "Supports .mp3, .m4a, .ogg, and .opus via iTunes, Deezer, MusicBrainz & Audius (skips .flac and songs with covers).",
             style = MaterialTheme.typography.bodySmall
         )
 
         Text("Tagging Log", style = MaterialTheme.typography.titleSmall)
         LogBox(logs = uiState.musicLogs, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun VoiceTtsTab(
+    uiState: UiState,
+    onToggleVoiceNotifications: (Boolean) -> Unit,
+    onSwitchTtsModel: (TtsModel) -> Unit,
+    onImportTtsOnnx: () -> Unit,
+    onTestTtsVoice: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Voice Notifications", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = if (uiState.voiceNotificationsEnabled) {
+                            "Speak status updates when tasks finish"
+                        } else {
+                            "Muted (only speaks when you use Mic or Test)"
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = uiState.voiceNotificationsEnabled,
+                    onCheckedChange = onToggleVoiceNotifications
+                )
+            }
+        }
+
+        Text("TTS Model", style = MaterialTheme.typography.titleSmall)
+
+        TtsModel.entries.forEach { model ->
+            val imported = when (model) {
+                TtsModel.CHOTU_TTS -> uiState.isChotuImported
+                TtsModel.PARADEE -> uiState.isParadeeImported
+                TtsModel.SYSTEM -> true
+            }
+            val subtitle = when {
+                model == TtsModel.SYSTEM -> "Built-in Android speech engine"
+                imported -> "ONNX file imported & ready"
+                else -> "No .onnx file imported yet (uses System TTS fallback)"
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onSwitchTtsModel(model) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = uiState.activeTtsModel == model,
+                        onClick = { onSwitchTtsModel(model) }
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
+                        Text(model.displayName, style = MaterialTheme.typography.titleSmall)
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (uiState.activeTtsModel != TtsModel.SYSTEM) {
+                OutlinedButton(
+                    onClick = onImportTtsOnnx,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Pick ${uiState.activeTtsModel.displayName.substringBefore(" (")} .onnx")
+                }
+            }
+
+            Button(
+                onClick = onTestTtsVoice,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Test Voice")
+            }
+        }
+
+        if (uiState.ttsStatus.isNotBlank()) {
+            Text(
+                text = uiState.ttsStatus,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
     }
 }
 

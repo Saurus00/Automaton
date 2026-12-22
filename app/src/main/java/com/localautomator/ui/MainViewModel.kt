@@ -12,6 +12,8 @@ import com.localautomator.automation.AutomationAccessibilityService
 import com.localautomator.llm.LocalLlmEngine
 import com.localautomator.model.AutomationAction
 import com.localautomator.music.MusicTagger
+import com.localautomator.tts.TtsManager
+import com.localautomator.tts.TtsModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,12 +26,18 @@ data class UiState(
     val modelName: String? = null,
     val isLoadingModel: Boolean = false,
     val isRunning: Boolean = false,
-    val logs: List<String> = listOf("Ready. Enable Accessibility Service, optionally load a .task model, and enter a command."),
+    val goalInput: String = "",
+    val logs: List<String> = listOf("Ready. Enable Accessibility Service, optionally load a .task model, and enter or speak a command."),
     val musicFolderUri: Uri? = null,
     val musicFolderName: String? = null,
     val musicFileCount: Int = 0,
     val isTaggingMusic: Boolean = false,
-    val musicLogs: List<String> = listOf("Pick a music folder to scan .mp3, .m4a, .ogg, and .opus files (.flac files are untouched).")
+    val musicLogs: List<String> = listOf("Pick a music folder to scan .mp3, .m4a, .ogg, and .opus files (.flac files are untouched)."),
+    val activeTtsModel: TtsModel = TtsModel.CHOTU_TTS,
+    val isChotuImported: Boolean = false,
+    val isParadeeImported: Boolean = false,
+    val voiceNotificationsEnabled: Boolean = true,
+    val ttsStatus: String = ""
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -37,9 +45,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val llmEngine = LocalLlmEngine(application)
     private val executor = ActionExecutor(application)
     private val musicTagger = MusicTagger(application, llmEngine)
+    private val ttsManager = TtsManager(application)
     private val prefs = application.getSharedPreferences("automaton_prefs", Context.MODE_PRIVATE)
 
-    private val _uiState = MutableStateFlow(UiState())
+    private val _uiState = MutableStateFlow(
+        UiState(
+            activeTtsModel = ttsManager.activeModel,
+            isChotuImported = ttsManager.isOnnxModelImported(TtsModel.CHOTU_TTS),
+            isParadeeImported = ttsManager.isOnnxModelImported(TtsModel.PARADEE),
+            voiceNotificationsEnabled = ttsManager.voiceNotificationsEnabled,
+            ttsStatus = buildTtsStatus(ttsManager.activeModel)
+        )
+    )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     val isAccessibilityConnected: StateFlow<Boolean> = AutomationAccessibilityService.isConnected
@@ -49,6 +66,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         restoreSavedMusicFolder()
+    }
+
+    private fun buildTtsStatus(model: TtsModel): String {
+        return when {
+            model == TtsModel.SYSTEM -> "Active: Android System TTS"
+            ttsManager.isOnnxModelImported(model) -> "Active: ${model.displayName} (ONNX ready)"
+            else -> "Active: ${model.displayName} (no .onnx imported — using System TTS fallback)"
+        }
     }
 
     private fun restoreSavedMusicFolder() {
@@ -73,6 +98,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appendMusicLog("Restored folder '$folderName' (${files.size} audio files found).")
     }
 
+    fun updateGoalInput(text: String) {
+        _uiState.update { it.copy(goalInput = text) }
+    }
+
+    fun onVoiceCommandRecognized(spokenText: String) {
+        val clean = spokenText.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(goalInput = clean) }
+
+        val lower = clean.lowercase()
+        if (lower.contains("tag music") || lower.contains("tag my music") || lower.contains("music metadata")) {
+            if (_uiState.value.musicFolderUri != null) {
+                ttsManager.speak("Starting music tagging.")
+                startMusicTagging()
+            } else {
+                ttsManager.speak("Please pick a music folder first.")
+                appendLog("Voice command: '$clean' — pick a music folder in the Music Tagger tab first.")
+            }
+            return
+        }
+        runAutomation(clean, speakReply = true)
+    }
+
+    fun setVoiceNotifications(enabled: Boolean) {
+        ttsManager.setVoiceNotifications(enabled)
+        _uiState.update { it.copy(voiceNotificationsEnabled = enabled) }
+        if (enabled) {
+            ttsManager.speak("Voice notifications enabled.")
+        }
+    }
+
+    fun switchTtsModel(model: TtsModel) {
+        viewModelScope.launch {
+            val status = ttsManager.switchModel(model)
+            _uiState.update {
+                it.copy(
+                    activeTtsModel = model,
+                    ttsStatus = status
+                )
+            }
+        }
+    }
+
+    fun importTtsOnnxModel(uri: Uri) {
+        val targetModel = _uiState.value.activeTtsModel
+        if (targetModel == TtsModel.SYSTEM) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(ttsStatus = "Importing ${targetModel.displayName}...") }
+            val result = ttsManager.importOnnxModel(targetModel, uri)
+            result.onSuccess { msg ->
+                _uiState.update {
+                    it.copy(
+                        isChotuImported = ttsManager.isOnnxModelImported(TtsModel.CHOTU_TTS),
+                        isParadeeImported = ttsManager.isOnnxModelImported(TtsModel.PARADEE),
+                        ttsStatus = msg
+                    )
+                }
+                ttsManager.speak("Voice model loaded.")
+            }.onFailure { err ->
+                _uiState.update { it.copy(ttsStatus = "Import failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun testTtsVoice() {
+        ttsManager.speak("Hello! Automaton voice engine is ready.")
+    }
+
     fun loadModel(uri: Uri) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingModel = true) }
@@ -81,9 +175,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { name ->
                 _uiState.update { it.copy(modelName = name, isLoadingModel = false) }
                 appendLog("Loaded local LLM: $name")
+                ttsManager.notify("Loaded local language model.")
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoadingModel = false) }
                 appendLog("Failed to load model: ${err.message}")
+                ttsManager.notify("Failed to load language model.")
             }
         }
     }
@@ -113,12 +209,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         musicJob?.cancel()
         musicJob = viewModelScope.launch {
             _uiState.update { it.copy(isTaggingMusic = true) }
-            appendMusicLog("\nStarting metadata lookup (iTunes / Deezer / MusicBrainz)...")
+            appendMusicLog("\nStarting metadata lookup (iTunes / Deezer / MusicBrainz / Audius)...")
             val (updated, failed) = musicTagger.tagFolder(folderUri) { msg ->
                 appendMusicLog(msg)
             }
-            appendMusicLog("Done! Updated: $updated, Skipped/Failed: $failed")
+            appendMusicLog("Done! Updated/Skipped: $updated, Unmatched: $failed")
             _uiState.update { it.copy(isTaggingMusic = false) }
+            ttsManager.notify("Music tagging complete. $updated processed, $failed unmatched.")
         }
     }
 
@@ -129,7 +226,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appendMusicLog("Music tagging stopped.")
     }
 
-    fun runAutomation(goal: String) {
+    fun runAutomation(goal: String = _uiState.value.goalInput, speakReply: Boolean = false) {
         val trimmed = goal.trim()
         if (trimmed.isEmpty() || _uiState.value.isRunning) return
 
@@ -140,6 +237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val maxSteps = if (llmEngine.isModelLoaded) 6 else 1
             val history = mutableListOf<String>()
+            var lastMessage = "Automation finished."
 
             for (step in 1..maxSteps) {
                 val screenSummary = AutomationAccessibilityService.instance?.getScreenSummary()
@@ -150,6 +248,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val (ok, resultMsg) = executor.execute(action)
                 appendLog("Step $step exec: $resultMsg")
+                lastMessage = resultMsg
                 history.add("${action::class.simpleName}($ok): $resultMsg")
 
                 if (action is AutomationAction.Done || action is AutomationAction.Error) {
@@ -159,6 +258,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             _uiState.update { it.copy(isRunning = false) }
+            if (speakReply) {
+                ttsManager.speak(lastMessage)
+            } else {
+                ttsManager.notify(lastMessage)
+            }
         }
     }
 
@@ -184,6 +288,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         llmEngine.close()
+        ttsManager.close()
     }
 
     companion object {

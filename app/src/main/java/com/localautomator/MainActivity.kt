@@ -1,8 +1,10 @@
 package com.localautomator
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -13,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.localautomator.ui.MainScreen
 import com.localautomator.ui.MainViewModel
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,6 +42,27 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val ttsOnnxPicker = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        vm.importTtsOnnxModel(uri)
+                    }
+                }
+
+                val voiceInputLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) { result ->
+                    if (result.resultCode == Activity.RESULT_OK) {
+                        val spoken = result.data
+                            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                            ?.firstOrNull()
+                        if (!spoken.isNullOrBlank()) {
+                            vm.onVoiceCommandRecognized(spoken)
+                        }
+                    }
+                }
+
                 MainScreen(
                     uiState = uiState,
                     isAccessibilityConnected = isAccessibilityConnected,
@@ -48,13 +72,31 @@ class MainActivity : ComponentActivity() {
                     onPickModel = {
                         modelPicker.launch(arrayOf("*/*"))
                     },
-                    onRunGoal = vm::runAutomation,
+                    onGoalChange = vm::updateGoalInput,
+                    onRunGoal = { vm.runAutomation() },
+                    onVoiceCommand = {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                            )
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toString())
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak a command for Automaton")
+                        }
+                        runCatching { voiceInputLauncher.launch(intent) }
+                    },
                     onStopAutomation = vm::stopAutomation,
                     onPickMusicFolder = {
                         folderPicker.launch(null)
                     },
                     onStartMusicTagging = vm::startMusicTagging,
-                    onStopMusicTagging = vm::stopMusicTagging
+                    onStopMusicTagging = vm::stopMusicTagging,
+                    onToggleVoiceNotifications = vm::setVoiceNotifications,
+                    onSwitchTtsModel = vm::switchTtsModel,
+                    onImportTtsOnnx = {
+                        ttsOnnxPicker.launch(arrayOf("*/*"))
+                    },
+                    onTestTtsVoice = vm::testTtsVoice
                 )
             }
         }

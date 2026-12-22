@@ -62,6 +62,9 @@ dependencies {
     // On-device LLM inference via MediaPipe GenAI
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
 
+    // On-device ONNX Runtime for Chotu-TTS / Paradee TTS models
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
+
     // Folder-scoped file access & Android-compatible audio tagger (MP3, M4A, OGG, Opus)
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("com.github.Kaned1as:jaudiotagger:2.3.15")
