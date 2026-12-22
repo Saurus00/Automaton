@@ -50,7 +50,7 @@ fun MainScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Local LLM Automator") })
+            TopAppBar(title = { Text("Automaton") })
         }
     ) { padding ->
         Column(
@@ -207,7 +207,7 @@ private fun MusicTaggerTab(
         }
 
         Text(
-            text = "Supports .mp3, .m4a, .ogg, and .opus (skips .flac and preserves existing tags).",
+            text = "Supports .mp3, .m4a, .ogg, and .opus via iTunes, Deezer & MusicBrainz (skips .flac).",
             style = MaterialTheme.typography.bodySmall
         )
 

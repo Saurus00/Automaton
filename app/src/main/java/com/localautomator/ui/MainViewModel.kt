@@ -84,7 +84,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         musicJob?.cancel()
         musicJob = viewModelScope.launch {
             _uiState.update { it.copy(isTaggingMusic = true) }
-            appendMusicLog("\nStarting metadata lookup via MusicBrainz...")
+            appendMusicLog("\nStarting metadata lookup (iTunes / Deezer / MusicBrainz)...")
             val (updated, failed) = musicTagger.tagFolder(folderUri) { msg ->
                 appendMusicLog(msg)
             }

@@ -109,9 +109,11 @@ class MusicTagger(
             }
 
             didNetworkCall = true
+            val queryLabel = listOfNotNull(artistHint, titleHint).joinToString(" - ")
+            onProgress("  Searching: '$queryLabel'")
             val meta = MusicBrainzClient.searchTrack(artistHint, titleHint)
             if (meta == null) {
-                onProgress("  No MusicBrainz match for '$titleHint'")
+                onProgress("  No match found for '$queryLabel'")
                 return false to true
             }
 
@@ -143,7 +145,7 @@ class MusicTagger(
 
             val finalArtist = existingArtist.ifEmpty { meta.artist }
             val finalTitle = existingTitle.ifEmpty { meta.title }
-            onProgress("  Updated missing tags: $finalArtist - $finalTitle")
+            onProgress("  Updated [${meta.source}]: $finalArtist - $finalTitle")
             true to true
         } catch (e: Exception) {
             onProgress("  Error on $fileName: ${e.message}")
