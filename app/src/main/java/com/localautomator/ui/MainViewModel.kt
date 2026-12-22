@@ -9,11 +9,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.localautomator.automation.ActionExecutor
 import com.localautomator.automation.AutomationAccessibilityService
+import com.localautomator.llm.ApiLlmClient
+import com.localautomator.llm.LlmMode
 import com.localautomator.llm.LocalLlmEngine
 import com.localautomator.model.AutomationAction
 import com.localautomator.music.MusicTagger
 import com.localautomator.tts.TtsManager
 import com.localautomator.tts.TtsModel
+import com.localautomator.voice.HandsFreeVoiceManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,11 +26,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class UiState(
+    val llmMode: LlmMode = LlmMode.LOCAL,
     val modelName: String? = null,
     val isLoadingModel: Boolean = false,
+    val apiUrl: String = "https://api.openai.com/v1/chat/completions",
+    val apiKey: String = "",
+    val apiModel: String = "gpt-4o-mini",
     val isRunning: Boolean = false,
     val goalInput: String = "",
-    val logs: List<String> = listOf("Ready. Enable Accessibility Service, optionally load a .task model, and enter or speak a command."),
+    val logs: List<String> = listOf("Ready. Choose Local LLM or Cloud API, or turn on Hands-Free mode."),
     val musicFolderUri: Uri? = null,
     val musicFolderName: String? = null,
     val musicFileCount: Int = 0,
@@ -36,28 +43,31 @@ data class UiState(
     val activeTtsModel: TtsModel = TtsModel.CHOTU_TTS,
     val isChotuImported: Boolean = false,
     val isParadeeImported: Boolean = false,
+    val isDownloadingTts: Boolean = false,
     val voiceNotificationsEnabled: Boolean = true,
-    val ttsStatus: String = ""
+    val ttsStatus: String = "",
+    val isHandsFreeEnabled: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val prefs = application.getSharedPreferences("automaton_prefs", Context.MODE_PRIVATE)
     private val llmEngine = LocalLlmEngine(application)
     private val executor = ActionExecutor(application)
     private val musicTagger = MusicTagger(application, llmEngine)
-    private val ttsManager = TtsManager(application)
-    private val prefs = application.getSharedPreferences("automaton_prefs", Context.MODE_PRIVATE)
 
-    private val _uiState = MutableStateFlow(
-        UiState(
-            activeTtsModel = ttsManager.activeModel,
-            isChotuImported = ttsManager.isOnnxModelImported(TtsModel.CHOTU_TTS),
-            isParadeeImported = ttsManager.isOnnxModelImported(TtsModel.PARADEE),
-            voiceNotificationsEnabled = ttsManager.voiceNotificationsEnabled,
-            ttsStatus = buildTtsStatus(ttsManager.activeModel)
-        )
-    )
+    private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private val ttsManager = TtsManager(application) { status ->
+        _uiState.update { it.copy(ttsStatus = status) }
+    }
+
+    private val handsFreeManager = HandsFreeVoiceManager(
+        context = application,
+        onResult = { spoken -> onVoiceCommandRecognized(spoken, fromHandsFree = true) },
+        onStatus = { status -> appendLog(status) }
+    )
 
     val isAccessibilityConnected: StateFlow<Boolean> = AutomationAccessibilityService.isConnected
 
@@ -65,6 +75,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var musicJob: Job? = null
 
     init {
+        val savedMode = LlmMode.entries.firstOrNull {
+            it.id == prefs.getString(KEY_LLM_MODE, LlmMode.LOCAL.id)
+        } ?: LlmMode.LOCAL
+
+        _uiState.update {
+            it.copy(
+                llmMode = savedMode,
+                apiUrl = prefs.getString(KEY_API_URL, "https://api.openai.com/v1/chat/completions")
+                    ?: "https://api.openai.com/v1/chat/completions",
+                apiKey = prefs.getString(KEY_API_KEY, "") ?: "",
+                apiModel = prefs.getString(KEY_API_MODEL, "gpt-4o-mini") ?: "gpt-4o-mini",
+                activeTtsModel = ttsManager.activeModel,
+                isChotuImported = ttsManager.isOnnxModelImported(TtsModel.CHOTU_TTS),
+                isParadeeImported = ttsManager.isOnnxModelImported(TtsModel.PARADEE),
+                voiceNotificationsEnabled = ttsManager.voiceNotificationsEnabled,
+                ttsStatus = buildTtsStatus(ttsManager.activeModel)
+            )
+        }
         restoreSavedMusicFolder()
     }
 
@@ -72,7 +100,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return when {
             model == TtsModel.SYSTEM -> "Active: Android System TTS"
             ttsManager.isOnnxModelImported(model) -> "Active: ${model.displayName} (ONNX ready)"
-            else -> "Active: ${model.displayName} (no .onnx imported — using System TTS fallback)"
+            else -> "Active: ${model.displayName} (no .onnx yet — tap Download or Pick .onnx)"
         }
     }
 
@@ -98,27 +126,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appendMusicLog("Restored folder '$folderName' (${files.size} audio files found).")
     }
 
+    fun setLlmMode(mode: LlmMode) {
+        prefs.edit().putString(KEY_LLM_MODE, mode.id).apply()
+        _uiState.update { it.copy(llmMode = mode) }
+        appendLog("Switched active LLM to ${mode.displayName}.")
+    }
+
+    fun updateApiConfig(url: String, key: String, model: String) {
+        prefs.edit()
+            .putString(KEY_API_URL, url)
+            .putString(KEY_API_KEY, key)
+            .putString(KEY_API_MODEL, model)
+            .apply()
+        _uiState.update { it.copy(apiUrl = url, apiKey = key, apiModel = model) }
+    }
+
+    fun setHandsFreeEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isHandsFreeEnabled = enabled) }
+        if (enabled) {
+            handsFreeManager.start()
+        } else {
+            handsFreeManager.stop()
+        }
+    }
+
     fun updateGoalInput(text: String) {
         _uiState.update { it.copy(goalInput = text) }
     }
 
-    fun onVoiceCommandRecognized(spokenText: String) {
+    fun onVoiceCommandRecognized(spokenText: String, fromHandsFree: Boolean = false) {
         val clean = spokenText.trim()
         if (clean.isEmpty()) return
         _uiState.update { it.copy(goalInput = clean) }
 
         val lower = clean.lowercase()
+        if (lower.contains("stop hands free") || lower.contains("turn off hands free")) {
+            setHandsFreeEnabled(false)
+            ttsManager.speak("Hands-free mode turned off.")
+            return
+        }
+
         if (lower.contains("tag music") || lower.contains("tag my music") || lower.contains("music metadata")) {
             if (_uiState.value.musicFolderUri != null) {
-                ttsManager.speak("Starting music tagging.")
+                speakAndResumeHandsFree("Starting music tagging.", fromHandsFree)
                 startMusicTagging()
             } else {
-                ttsManager.speak("Please pick a music folder first.")
-                appendLog("Voice command: '$clean' — pick a music folder in the Music Tagger tab first.")
+                speakAndResumeHandsFree("Please pick a music folder first.", fromHandsFree)
+                appendLog("Voice command: '$clean' — pick a music folder in the Music tab first.")
             }
             return
         }
-        runAutomation(clean, speakReply = true)
+        runAutomation(clean, speakReply = true, resumeHandsFree = fromHandsFree)
+    }
+
+    private fun speakAndResumeHandsFree(text: String, resumeHandsFree: Boolean) {
+        if (resumeHandsFree) {
+            handsFreeManager.pauseForTts()
+        }
+        ttsManager.speak(text) {
+            if (resumeHandsFree && _uiState.value.isHandsFreeEnabled) {
+                handsFreeManager.resumeAfterTts()
+            }
+        }
     }
 
     fun setVoiceNotifications(enabled: Boolean) {
@@ -137,6 +206,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeTtsModel = model,
                     ttsStatus = status
                 )
+            }
+        }
+    }
+
+    fun downloadActiveTtsModel() {
+        val targetModel = _uiState.value.activeTtsModel
+        if (targetModel == TtsModel.SYSTEM || _uiState.value.isDownloadingTts) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDownloadingTts = true, ttsStatus = "Starting download...") }
+            val result = ttsManager.downloadOnnxModel(targetModel) { progress ->
+                _uiState.update { it.copy(ttsStatus = progress) }
+            }
+            result.onSuccess { msg ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingTts = false,
+                        isChotuImported = ttsManager.isOnnxModelImported(TtsModel.CHOTU_TTS),
+                        isParadeeImported = ttsManager.isOnnxModelImported(TtsModel.PARADEE),
+                        ttsStatus = msg
+                    )
+                }
+                ttsManager.speak("Voice model downloaded.")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingTts = false,
+                        ttsStatus = err.message ?: "Download failed."
+                    )
+                }
             }
         }
     }
@@ -226,16 +325,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appendMusicLog("Music tagging stopped.")
     }
 
-    fun runAutomation(goal: String = _uiState.value.goalInput, speakReply: Boolean = false) {
+    fun runAutomation(
+        goal: String = _uiState.value.goalInput,
+        speakReply: Boolean = false,
+        resumeHandsFree: Boolean = false
+    ) {
         val trimmed = goal.trim()
-        if (trimmed.isEmpty() || _uiState.value.isRunning) return
+        if (trimmed.isEmpty() || _uiState.value.isRunning) {
+            if (resumeHandsFree && _uiState.value.isHandsFreeEnabled) {
+                handsFreeManager.resumeAfterTts()
+            }
+            return
+        }
 
         runJob?.cancel()
         runJob = viewModelScope.launch {
             _uiState.update { it.copy(isRunning = true) }
             appendLog("\n> Goal: $trimmed")
 
-            val maxSteps = if (llmEngine.isModelLoaded) 6 else 1
+            val state = _uiState.value
+            val maxSteps = if (state.llmMode == LlmMode.API || llmEngine.isModelLoaded) 6 else 1
             val history = mutableListOf<String>()
             var lastMessage = "Automation finished."
 
@@ -243,8 +352,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val screenSummary = AutomationAccessibilityService.instance?.getScreenSummary()
                     ?: "(Accessibility service disabled)"
 
-                val (raw, action) = llmEngine.decideNextAction(trimmed, screenSummary, history)
-                appendLog("Step $step model: ${raw.take(140)}")
+                val (raw, action) = if (state.llmMode == LlmMode.API) {
+                    val prompt = llmEngine.buildPrompt(trimmed, screenSummary, history)
+                    val apiRes = ApiLlmClient.generateCompletion(
+                        apiUrl = state.apiUrl,
+                        apiKey = state.apiKey,
+                        model = state.apiModel,
+                        prompt = prompt
+                    )
+                    apiRes.fold(
+                        onSuccess = { text -> text to AutomationAction.parseFromLlmOutput(text) },
+                        onFailure = { err ->
+                            val msg = "API error: ${err.message}"
+                            msg to AutomationAction.Error(msg)
+                        }
+                    )
+                } else {
+                    llmEngine.decideNextAction(trimmed, screenSummary, history)
+                }
+
+                appendLog("Step $step (${state.llmMode.displayName}): ${raw.take(140)}")
 
                 val (ok, resultMsg) = executor.execute(action)
                 appendLog("Step $step exec: $resultMsg")
@@ -259,9 +386,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             _uiState.update { it.copy(isRunning = false) }
             if (speakReply) {
-                ttsManager.speak(lastMessage)
+                speakAndResumeHandsFree(lastMessage, resumeHandsFree)
             } else {
-                ttsManager.notify(lastMessage)
+                if (resumeHandsFree) handsFreeManager.pauseForTts()
+                ttsManager.notify(lastMessage) {
+                    if (resumeHandsFree && _uiState.value.isHandsFreeEnabled) {
+                        handsFreeManager.resumeAfterTts()
+                    }
+                }
             }
         }
     }
@@ -287,11 +419,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        handsFreeManager.stop()
         llmEngine.close()
         ttsManager.close()
     }
 
     companion object {
         private const val KEY_MUSIC_FOLDER_URI = "music_folder_uri"
+        private const val KEY_LLM_MODE = "llm_mode"
+        private const val KEY_API_URL = "api_url"
+        private const val KEY_API_KEY = "api_key"
+        private const val KEY_API_MODEL = "api_model"
     }
 }

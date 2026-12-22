@@ -1,5 +1,6 @@
 package com.localautomator.tts
 
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -11,6 +12,7 @@ import android.media.AudioTrack
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,21 +20,55 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.FloatBuffer
+import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.util.Locale
 
-enum class TtsModel(val id: String, val displayName: String, val fileName: String) {
-    CHOTU_TTS("chotu_tts", "Chotu TTS (English)", "chotu_tts_en.onnx"),
-    PARADEE("paradee", "Paradee (English)", "paradee_en.onnx"),
-    SYSTEM("system", "Android System TTS", "")
+enum class TtsModel(
+    val id: String,
+    val displayName: String,
+    val fileName: String,
+    val downloadUrls: List<String>
+) {
+    CHOTU_TTS(
+        id = "chotu_tts",
+        displayName = "Chotu TTS (English)",
+        fileName = "chotu_tts_en.onnx",
+        downloadUrls = listOf(
+            "https://huggingface.co/KingNish/Chotu-TTS-v0.5/resolve/main/chotu_tts_v0_5_int8_all.onnx",
+            "https://huggingface.co/KingNish/Chotu-TTS-v0.5/resolve/main/chotu_tts_v0_5_int8_mm.onnx",
+            "https://huggingface.co/KingNish/Chotu-TTS-v0.4/resolve/main/chotu_tts_int8.onnx"
+        )
+    ),
+    PARADEE(
+        id = "paradee",
+        displayName = "Paradee (English)",
+        fileName = "paradee_en.onnx",
+        downloadUrls = listOf(
+            "https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3/resolve/main/onnx/paradee_int8.onnx",
+            "https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.0/resolve/main/onnx/paradee_int8.onnx",
+            "https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.2/resolve/main/onnx/paradee_int8.onnx"
+        )
+    ),
+    SYSTEM(
+        id = "system",
+        displayName = "Android System TTS",
+        fileName = "",
+        downloadUrls = emptyList()
+    )
 }
 
 /**
  * Manages switchable TTS models (Chotu-TTS ONNX, Paradee ONNX, and Android System TTS fallback)
- * along with toggleable voice notifications.
+ * with 1-click download, local file import, and toggleable voice notifications.
  */
-class TtsManager(private val context: Context) {
+class TtsManager(
+    private val context: Context,
+    private val onEngineStatus: (String) -> Unit = {}
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences("automaton_prefs", Context.MODE_PRIVATE)
@@ -40,6 +76,7 @@ class TtsManager(private val context: Context) {
 
     private var systemTts: TextToSpeech? = null
     private var isSystemTtsReady = false
+    private var pendingUtteranceDone: (() -> Unit)? = null
 
     private val ortEnv: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
     private var ortSession: OrtSession? = null
@@ -57,6 +94,21 @@ class TtsManager(private val context: Context) {
         systemTts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 systemTts?.language = Locale.US
+                systemTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        val cb = pendingUtteranceDone
+                        pendingUtteranceDone = null
+                        cb?.invoke()
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        val cb = pendingUtteranceDone
+                        pendingUtteranceDone = null
+                        cb?.invoke()
+                    }
+                })
                 isSystemTtsReady = true
             }
         }
@@ -76,20 +128,82 @@ class TtsManager(private val context: Context) {
 
         if (model == TtsModel.SYSTEM) {
             closeOnnxSession()
-            return@withContext "Switched to Android System TTS"
+            return@withContext "Active: Android System TTS"
         }
 
         val loaded = loadOnnxIfPresent(model)
         if (loaded) {
-            "Switched to ${model.displayName} (ONNX loaded)"
+            "Active: ${model.displayName} (ONNX ready)"
         } else {
-            "Switched to ${model.displayName} (no .onnx file imported yet — using System TTS fallback)"
+            "Active: ${model.displayName} (no .onnx file yet — tap Download or Pick .onnx)"
         }
     }
 
     fun isOnnxModelImported(model: TtsModel): Boolean {
         if (model == TtsModel.SYSTEM) return true
-        return File(ttsDir, model.fileName).exists()
+        val f = File(ttsDir, model.fileName)
+        return f.exists() && f.length() > 1024
+    }
+
+    suspend fun downloadOnnxModel(
+        model: TtsModel,
+        onProgress: (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(model != TtsModel.SYSTEM && model.downloadUrls.isNotEmpty()) {
+                "No download URL configured for ${model.displayName}"
+            }
+            val destFile = File(ttsDir, model.fileName)
+            val tempFile = File(ttsDir, "${model.fileName}.part")
+            var downloaded = false
+            var lastError: String? = null
+
+            for (urlStr in model.downloadUrls) {
+                onProgress("Downloading ${model.displayName}...")
+                try {
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 15_000
+                        readTimeout = 60_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "Automaton/1.0")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            conn.inputStream.use { input ->
+                                tempFile.outputStream().use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                            if (tempFile.length() > 10_000) {
+                                tempFile.renameTo(destFile)
+                                downloaded = true
+                                break
+                            } else {
+                                lastError = "Downloaded file too small (${tempFile.length()} bytes)"
+                            }
+                        } else {
+                            lastError = "HTTP ${conn.responseCode}"
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (e: Exception) {
+                    lastError = e.message
+                }
+            }
+
+            tempFile.delete()
+            if (!downloaded) {
+                error("Download failed (${lastError ?: "network error"}). You can still use Pick .onnx to import manually.")
+            }
+
+            activeModel = model
+            prefs.edit().putString(KEY_TTS_MODEL, model.id).apply()
+            val ok = loadOnnxIfPresent(model)
+            if (!ok) error("Downloaded ${model.fileName}, but ONNX Runtime failed to open it.")
+            "${model.displayName} downloaded & ready (${destFile.length() / 1024} KB)"
+        }
     }
 
     suspend fun importOnnxModel(model: TtsModel, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
@@ -110,28 +224,41 @@ class TtsManager(private val context: Context) {
         }
     }
 
-    fun notify(text: String) {
-        if (!voiceNotificationsEnabled) return
-        speak(text)
+    fun notify(text: String, onDone: (() -> Unit)? = null) {
+        if (!voiceNotificationsEnabled) {
+            onDone?.invoke()
+            return
+        }
+        speak(text, onDone)
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, onDone: (() -> Unit)? = null) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) {
+            onDone?.invoke()
+            return
+        }
 
         scope.launch {
             if (activeModel != TtsModel.SYSTEM && ortSession != null && loadedOnnxModel == activeModel) {
-                val played = runCatching { synthesizeAndPlayOnnx(clean) }.getOrDefault(false)
-                if (played) return@launch
+                val result = runCatching { synthesizeAndPlayOnnx(clean) }
+                if (result.isSuccess && result.getOrNull() == true) {
+                    onEngineStatus("Spoke via ${activeModel.displayName} (ONNX)")
+                    onDone?.invoke()
+                    return@launch
+                } else {
+                    val reason = result.exceptionOrNull()?.message ?: "empty audio output"
+                    onEngineStatus("ONNX fallback to System TTS ($reason)")
+                }
             }
-            speakWithSystemTts(clean)
+            speakWithSystemTts(clean, onDone)
         }
     }
 
     private fun loadOnnxIfPresent(model: TtsModel): Boolean {
         if (model == TtsModel.SYSTEM) return false
         val file = File(ttsDir, model.fileName)
-        if (!file.exists()) {
+        if (!file.exists() || file.length() <= 1024) {
             closeOnnxSession()
             return false
         }
@@ -157,16 +284,26 @@ class TtsManager(private val context: Context) {
                 val shape = tensorInfo.shape
                 val lower = name.lowercase()
 
-                val tensor = when {
-                    tensorInfo.type.name.contains("INT64") -> {
+                val tensor = when (tensorInfo.type) {
+                    OnnxJavaType.INT64 -> {
                         val seq = if (lower.contains("length")) longArrayOf(tokens.size.toLong()) else tokens
                         val dims = if (shape.size >= 2) longArrayOf(1, seq.size.toLong()) else longArrayOf(seq.size.toLong())
                         OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(seq), dims)
                     }
+                    OnnxJavaType.INT32 -> {
+                        val seq = if (lower.contains("length")) {
+                            intArrayOf(tokens.size)
+                        } else {
+                            IntArray(tokens.size) { tokens[it].toInt() }
+                        }
+                        val dims = if (shape.size >= 2) longArrayOf(1, seq.size.toLong()) else longArrayOf(seq.size.toLong())
+                        OnnxTensor.createTensor(ortEnv, IntBuffer.wrap(seq), dims)
+                    }
                     else -> {
-                        // Float input such as speaker embedding, speed, or noise scale
-                        val size = if (shape.size >= 2 && shape.last() > 0) shape.last().toInt() else 1
-                        val floats = FloatArray(size) { if (lower.contains("speed") || lower.contains("scale")) 1.0f else 0.0f }
+                        val size = if (shape.isNotEmpty() && shape.last() > 0) shape.last().toInt() else 1
+                        val floats = FloatArray(size) {
+                            if (lower.contains("speed") || lower.contains("scale")) 1.0f else 0.0f
+                        }
                         val dims = if (shape.size >= 2) longArrayOf(1, size.toLong()) else longArrayOf(size.toLong())
                         OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(floats), dims)
                     }
@@ -177,7 +314,8 @@ class TtsManager(private val context: Context) {
             session.run(inputs).use { results ->
                 val rawOut = results[0].value
                 val samples = extractAudioSamples(rawOut) ?: return false
-                playPcmFloat(samples, sampleRate = 24000)
+                if (samples.isEmpty()) return false
+                playPcmStream(samples, sampleRate = 24000)
                 true
             }
         } finally {
@@ -207,8 +345,7 @@ class TtsManager(private val context: Context) {
         }
     }
 
-    private fun playPcmFloat(samples: FloatArray, sampleRate: Int) {
-        if (samples.isEmpty()) return
+    private fun playPcmStream(samples: FloatArray, sampleRate: Int) {
         val pcm16 = ShortArray(samples.size) { i ->
             (samples[i].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
         }
@@ -216,7 +353,7 @@ class TtsManager(private val context: Context) {
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(pcm16.size * 2)
+        ).coerceAtLeast(4096)
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -233,15 +370,34 @@ class TtsManager(private val context: Context) {
                     .build()
             )
             .setBufferSizeInBytes(minBuf)
-            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
-        track.write(pcm16, 0, pcm16.size)
-        track.play()
+        try {
+            track.play()
+            var offset = 0
+            while (offset < pcm16.size) {
+                val chunk = minOf(2048, pcm16.size - offset)
+                val written = track.write(pcm16, offset, chunk)
+                if (written <= 0) break
+                offset += written
+            }
+            val durationMs = (pcm16.size * 1000L) / sampleRate
+            Thread.sleep(durationMs.coerceIn(100L, 15_000L))
+        } finally {
+            runCatching {
+                track.stop()
+                track.release()
+            }
+        }
     }
 
-    private fun speakWithSystemTts(text: String) {
-        if (!isSystemTtsReady) return
+    private fun speakWithSystemTts(text: String, onDone: (() -> Unit)?) {
+        if (!isSystemTtsReady) {
+            onDone?.invoke()
+            return
+        }
+        pendingUtteranceDone = onDone
         systemTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "automaton_${System.currentTimeMillis()}")
     }
 

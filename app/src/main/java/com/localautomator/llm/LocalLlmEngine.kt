@@ -10,6 +10,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
+enum class LlmMode(val id: String, val displayName: String) {
+    LOCAL("local", "Local LLM"),
+    API("api", "Cloud API")
+}
+
 /**
  * Manages on-device LLM loading and inference via MediaPipe GenAI,
  * with a lightweight rule-based fallback when no model file is loaded yet.
@@ -97,15 +102,16 @@ class LocalLlmEngine(private val context: Context) {
         }
     }
 
-    private fun buildPrompt(
+    fun buildPrompt(
         goal: String,
         screenSummary: String,
         history: List<String>
     ): String {
         val recentHistory = if (history.isEmpty()) "None" else history.takeLast(5).joinToString(" -> ")
         return """
-            You are an Android device automation agent. Reply with ONLY ONE JSON object.
-            Allowed actions:
+            You are Automaton, an Android voice & device automation assistant. Reply with ONLY ONE JSON object.
+            If the user is asking a question or chatting, answer concisely using {"action":"done","message":"your spoken answer"}.
+            If the user wants to control the phone, use one of these actions:
             {"action":"open_app","app_name":"Settings"}
             {"action":"tap_text","text":"Wi-Fi"}
             {"action":"type_text","text":"hello"}

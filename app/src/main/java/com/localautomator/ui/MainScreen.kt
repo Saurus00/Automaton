@@ -14,6 +14,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -32,7 +33,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.localautomator.llm.LlmMode
 import com.localautomator.tts.TtsModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,6 +44,9 @@ fun MainScreen(
     uiState: UiState,
     isAccessibilityConnected: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
+    onToggleHandsFree: (Boolean) -> Unit,
+    onSwitchLlmMode: (LlmMode) -> Unit,
+    onUpdateApiConfig: (String, String, String) -> Unit,
     onPickModel: () -> Unit,
     onGoalChange: (String) -> Unit,
     onRunGoal: () -> Unit,
@@ -51,6 +57,7 @@ fun MainScreen(
     onStopMusicTagging: () -> Unit,
     onToggleVoiceNotifications: (Boolean) -> Unit,
     onSwitchTtsModel: (TtsModel) -> Unit,
+    onDownloadTtsOnnx: () -> Unit,
     onImportTtsOnnx: () -> Unit,
     onTestTtsVoice: () -> Unit
 ) {
@@ -59,7 +66,19 @@ fun MainScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Automaton") })
+            TopAppBar(
+                title = { Text("Automaton") },
+                actions = {
+                    FilterChip(
+                        selected = uiState.isHandsFreeEnabled,
+                        onClick = { onToggleHandsFree(!uiState.isHandsFreeEnabled) },
+                        label = {
+                            Text(if (uiState.isHandsFreeEnabled) "Hands-Free ON" else "Hands-Free")
+                        },
+                        modifier = Modifier.padding(end = 12.dp)
+                    )
+                }
+            )
         }
     ) { padding ->
         Column(
@@ -82,6 +101,8 @@ fun MainScreen(
                     uiState = uiState,
                     isAccessibilityConnected = isAccessibilityConnected,
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onSwitchLlmMode = onSwitchLlmMode,
+                    onUpdateApiConfig = onUpdateApiConfig,
                     onPickModel = onPickModel,
                     onGoalChange = onGoalChange,
                     onRunGoal = onRunGoal,
@@ -98,6 +119,7 @@ fun MainScreen(
                     uiState = uiState,
                     onToggleVoiceNotifications = onToggleVoiceNotifications,
                     onSwitchTtsModel = onSwitchTtsModel,
+                    onDownloadTtsOnnx = onDownloadTtsOnnx,
                     onImportTtsOnnx = onImportTtsOnnx,
                     onTestTtsVoice = onTestTtsVoice
                 )
@@ -111,6 +133,8 @@ private fun DeviceAgentTab(
     uiState: UiState,
     isAccessibilityConnected: Boolean,
     onOpenAccessibilitySettings: () -> Unit,
+    onSwitchLlmMode: (LlmMode) -> Unit,
+    onUpdateApiConfig: (String, String, String) -> Unit,
     onPickModel: () -> Unit,
     onGoalChange: (String) -> Unit,
     onRunGoal: () -> Unit,
@@ -121,7 +145,7 @@ private fun DeviceAgentTab(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         StatusCard(
             title = "Accessibility Control",
@@ -131,26 +155,80 @@ private fun DeviceAgentTab(
             onAction = onOpenAccessibilitySettings
         )
 
-        StatusCard(
-            title = "Local LLM (.task / .bin)",
-            status = when {
-                uiState.isLoadingModel -> "Loading model..."
-                uiState.modelName != null -> "Loaded: ${uiState.modelName}"
-                else -> "None loaded (using basic fallback commands)"
-            },
-            isOk = uiState.modelName != null,
-            actionLabel = if (uiState.isLoadingModel) "Loading..." else "Pick Model",
-            enabled = !uiState.isLoadingModel,
-            onAction = onPickModel
-        )
+        // Choose active LLM engine: Local vs Cloud API
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LlmMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = uiState.llmMode == mode,
+                    onClick = { onSwitchLlmMode(mode) },
+                    label = { Text(mode.displayName) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        if (uiState.llmMode == LlmMode.LOCAL) {
+            StatusCard(
+                title = "Local LLM (.task / .bin)",
+                status = when {
+                    uiState.isLoadingModel -> "Loading model..."
+                    uiState.modelName != null -> "Loaded: ${uiState.modelName}"
+                    else -> "None loaded (using basic fallback commands)"
+                },
+                isOk = uiState.modelName != null,
+                actionLabel = if (uiState.isLoadingModel) "Loading..." else "Pick Model",
+                enabled = !uiState.isLoadingModel,
+                onAction = onPickModel
+            )
+        } else {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = uiState.apiUrl,
+                        onValueChange = { onUpdateApiConfig(it, uiState.apiKey, uiState.apiModel) },
+                        label = { Text("API URL (OpenAI-compatible)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = uiState.apiModel,
+                            onValueChange = { onUpdateApiConfig(uiState.apiUrl, uiState.apiKey, it) },
+                            label = { Text("Model") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = uiState.apiKey,
+                            onValueChange = { onUpdateApiConfig(uiState.apiUrl, it, uiState.apiModel) },
+                            label = { Text("API Key") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
 
         OutlinedTextField(
             value = uiState.goalInput,
             onValueChange = onGoalChange,
-            label = { Text("Automation goal (or tap Mic to speak)") },
+            label = { Text("Automation goal or question (or tap Mic)") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = false,
-            maxLines = 3
+            maxLines = 2
         )
 
         Row(
@@ -179,7 +257,7 @@ private fun DeviceAgentTab(
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(2.dp))
         Text("Execution Log", style = MaterialTheme.typography.titleSmall)
         LogBox(logs = uiState.logs, modifier = Modifier.weight(1f))
     }
@@ -245,6 +323,7 @@ private fun VoiceTtsTab(
     uiState: UiState,
     onToggleVoiceNotifications: (Boolean) -> Unit,
     onSwitchTtsModel: (TtsModel) -> Unit,
+    onDownloadTtsOnnx: () -> Unit,
     onImportTtsOnnx: () -> Unit,
     onTestTtsVoice: () -> Unit
 ) {
@@ -252,7 +331,7 @@ private fun VoiceTtsTab(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -290,8 +369,8 @@ private fun VoiceTtsTab(
             }
             val subtitle = when {
                 model == TtsModel.SYSTEM -> "Built-in Android speech engine"
-                imported -> "ONNX file imported & ready"
-                else -> "No .onnx file imported yet (uses System TTS fallback)"
+                imported -> "ONNX file ready"
+                else -> "Not downloaded yet (tap Download or Pick .onnx)"
             }
 
             Card(
@@ -301,7 +380,7 @@ private fun VoiceTtsTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(
@@ -316,25 +395,34 @@ private fun VoiceTtsTab(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (uiState.activeTtsModel != TtsModel.SYSTEM) {
-                OutlinedButton(
-                    onClick = onImportTtsOnnx,
+        if (uiState.activeTtsModel != TtsModel.SYSTEM) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onDownloadTtsOnnx,
+                    enabled = !uiState.isDownloadingTts,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Pick ${uiState.activeTtsModel.displayName.substringBefore(" (")} .onnx")
+                    Text(if (uiState.isDownloadingTts) "Downloading..." else "Download Model")
+                }
+
+                OutlinedButton(
+                    onClick = onImportTtsOnnx,
+                    enabled = !uiState.isDownloadingTts,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Pick .onnx")
                 }
             }
+        }
 
-            Button(
-                onClick = onTestTtsVoice,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Test Voice")
-            }
+        OutlinedButton(
+            onClick = onTestTtsVoice,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Test Voice")
         }
 
         if (uiState.ttsStatus.isNotBlank()) {

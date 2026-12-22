@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Used only by the Music Tagger to fetch metadata from MusicBrainz & Cover Art Archive -->
+    <!-- Used by Music Tagger, Cloud API LLM, and 1-click TTS model downloads -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Used for Hands-Free continuous voice mode -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Allow discovering installed launcher apps so the agent can open them by name -->
     <queries>

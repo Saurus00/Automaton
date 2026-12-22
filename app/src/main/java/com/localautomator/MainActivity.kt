@@ -1,7 +1,9 @@
 package com.localautomator
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
@@ -12,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.localautomator.ui.MainScreen
 import com.localautomator.ui.MainViewModel
@@ -50,6 +53,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val audioPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) {
+                        vm.setHandsFreeEnabled(true)
+                    }
+                }
+
                 val voiceInputLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartActivityForResult()
                 ) { result ->
@@ -58,7 +69,7 @@ class MainActivity : ComponentActivity() {
                             ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                             ?.firstOrNull()
                         if (!spoken.isNullOrBlank()) {
-                            vm.onVoiceCommandRecognized(spoken)
+                            vm.onVoiceCommandRecognized(spoken, fromHandsFree = false)
                         }
                     }
                 }
@@ -69,6 +80,23 @@ class MainActivity : ComponentActivity() {
                     onOpenAccessibilitySettings = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
+                    onToggleHandsFree = { enable ->
+                        if (enable) {
+                            val hasPerm = ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasPerm) {
+                                vm.setHandsFreeEnabled(true)
+                            } else {
+                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        } else {
+                            vm.setHandsFreeEnabled(false)
+                        }
+                    },
+                    onSwitchLlmMode = vm::setLlmMode,
+                    onUpdateApiConfig = vm::updateApiConfig,
                     onPickModel = {
                         modelPicker.launch(arrayOf("*/*"))
                     },
@@ -93,6 +121,7 @@ class MainActivity : ComponentActivity() {
                     onStopMusicTagging = vm::stopMusicTagging,
                     onToggleVoiceNotifications = vm::setVoiceNotifications,
                     onSwitchTtsModel = vm::switchTtsModel,
+                    onDownloadTtsOnnx = vm::downloadActiveTtsModel,
                     onImportTtsOnnx = {
                         ttsOnnxPicker.launch(arrayOf("*/*"))
                     },
